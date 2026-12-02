@@ -1,7 +1,9 @@
 name: check
 on:
   schedule:
-    - cron: "17 * * * *"   # hourly at :17 UTC
+    # Every 10 min (2026-12-02): GitHub drops many scheduled runs (hourly gave ~2 runs a day), more slots = more
+    # real checks. Emails only on change / every 6 h: check.py decides.
+    - cron: "7,17,27,37,47,57 * * * *"
   workflow_dispatch:
 permissions:
   contents: write
@@ -20,6 +22,9 @@ jobs:
           set -e
           W="$RUNNER_TEMP/w"; mkdir -p "$W"
           openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:KEY -in bundle.enc | tar -xz -C "$W"
+          if [ -f status.enc ]; then
+            openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:KEY -in status.enc | tar -xzO results.json > "$W/prev.json" || rm -f "$W/prev.json"
+          fi
           set +e
           (cd "$W" && python3 check.py)
           echo $? > "$RUNNER_TEMP/exit_code"
@@ -27,7 +32,7 @@ jobs:
           tar -C "$W" -cz results.json | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -pass env:KEY -out result.enc
           # Encrypted status is committed only when it changes or every 20 days (keeps the schedule alive:
           # GitHub turns off schedules in public repos after 60 days without activity).
-          MAC=$(python3 -c "import hmac,hashlib,json,os;d=json.load(open('$W/results.json'));print(hmac.new(os.environ['KEY'].encode(),json.dumps(d['down']).encode(),hashlib.sha256).hexdigest())")
+          MAC=$(python3 -c "import hmac,hashlib,json,os;d=json.load(open('$W/results.json'));print(hmac.new(os.environ['KEY'].encode(),json.dumps([d['down'],d.get('alerted_at')]).encode(),hashlib.sha256).hexdigest())")
           AGE=$(( ( $(date +%s) - $(git log -1 --format=%ct) ) / 86400 ))
           if [ "$MAC" != "$(cat status.mac 2>/dev/null)" ] || [ "$AGE" -ge 20 ]; then
             echo "$MAC" > status.mac; cp result.enc status.enc
